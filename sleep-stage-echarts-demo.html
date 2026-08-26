@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECharts 睡眠阶梯图 Demo</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 32px 16px;
+      background: #f4f5f8;
+      color: #17181c;
+      font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+
+    .sleep-card {
+      width: min(920px, 100%);
+      margin: 0 auto;
+      padding: 28px;
+      border-radius: 24px;
+      background: #fff;
+      box-shadow: 0 16px 50px rgba(31, 35, 48, 0.08);
+    }
+
+    .sleep-title {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 600;
+    }
+
+    .sleep-time {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 8px;
+      color: #68707d;
+      font-size: 14px;
+    }
+
+    #sleep-chart {
+      width: 100%;
+      height: 450px;
+      margin-top: 8px;
+    }
+
+    .stage-summary {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 4px;
+    }
+
+    .stage-item {
+      min-width: 0;
+      padding: 14px;
+      border-radius: 14px;
+      background: #f6f7f9;
+    }
+
+    .stage-name {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #4e5561;
+      font-size: 14px;
+    }
+
+    .stage-dot {
+      flex: 0 0 auto;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .stage-value {
+      margin-top: 10px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .stage-percent {
+      margin-left: 5px;
+      color: #858b96;
+      font-size: 13px;
+      font-weight: 400;
+    }
+
+    @media (max-width: 680px) {
+      body {
+        padding: 12px;
+      }
+
+      .sleep-card {
+        padding: 18px 12px;
+        border-radius: 18px;
+      }
+
+      #sleep-chart {
+        height: 420px;
+      }
+
+      .stage-summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="sleep-card">
+    <h1 class="sleep-title">睡眠阶段</h1>
+    <div class="sleep-time">
+      <span id="start-time">☾ 04:27</span>
+      <span id="end-time">☀ 08:06</span>
+    </div>
+
+    <div
+      id="sleep-chart"
+      role="img"
+      aria-label="04:27 至 08:06 的睡眠阶段阶梯图"
+    ></div>
+
+    <section id="stage-summary" class="stage-summary" aria-label="睡眠阶段统计"></section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
+  <script>
+    // 睡眠阶段：0 清醒、1 快速眼动、2 浅睡、3 深睡。
+    const STAGES = {
+      0: { name: '清醒', color: '#fb923c' },
+      1: { name: '快速眼动', color: '#9dbcf8' },
+      2: { name: '浅睡', color: '#7766ef' },
+      3: { name: '深睡', color: '#3d3287' },
+    };
+
+    const START_TIME = '04:27';
+
+    // 只需要替换这里的数据即可。duration 的单位是分钟。
+    const sleepSegments = [
+      { duration: 12, stage: 2 },
+      { duration: 36, stage: 3 },
+      { duration: 20, stage: 2 },
+      { duration: 18, stage: 3 },
+      { duration: 27, stage: 2 },
+      { duration: 14, stage: 3 },
+      { duration: 14, stage: 2 },
+      { duration: 3, stage: 3 },
+      { duration: 7, stage: 2 },
+      { duration: 54, stage: 1 },
+      { duration: 14, stage: 2 },
+    ];
+
+    function timeToMinutes(time) {
+      const [hour, minute] = time.split(':').map(Number);
+      return hour * 60 + minute;
+    }
+
+    function formatClock(offsetMinutes) {
+      const total = (timeToMinutes(START_TIME) + Math.round(offsetMinutes)) % (24 * 60);
+      const hour = Math.floor(total / 60);
+      const minute = total % 60;
+      return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    }
+
+    function formatDuration(minutes) {
+      const hour = Math.floor(minutes / 60);
+      const minute = minutes % 60;
+      if (!hour) return `${minute} 分`;
+      return `${hour} 时 ${String(minute).padStart(2, '0')} 分`;
+    }
+
+    // 合并连续的相同阶段，避免产生不必要的连接点。
+    function mergeSegments(segments) {
+      return segments.reduce((result, segment) => {
+        if (segment.duration <= 0 || !STAGES[segment.stage]) return result;
+        const previous = result[result.length - 1];
+        if (previous && previous.stage === segment.stage) {
+          previous.duration += segment.duration;
+        } else {
+          result.push({ ...segment });
+        }
+        return result;
+      }, []);
+    }
+
+    const mergedSegments = mergeSegments(sleepSegments);
+    const totalDuration = mergedSegments.reduce((sum, item) => sum + item.duration, 0);
+
+    // custom series 数据格式：
+    // [开始分钟, 结束分钟, 阶段, Y轴位置, 下一阶段的Y轴位置]
+    let elapsed = 0;
+    const intervalData = mergedSegments.map((segment, index) => {
+      const start = elapsed;
+      elapsed += segment.duration;
+      const next = mergedSegments[index + 1];
+      return [start, elapsed, segment.stage, 3 - segment.stage, next ? 3 - next.stage : -1];
+    });
+
+    document.getElementById('start-time').textContent = `☾ ${START_TIME}`;
+    document.getElementById('end-time').textContent = `☀ ${formatClock(totalDuration)}`;
+
+    // 根据数据计算各阶段总时长和百分比。
+    const totals = mergedSegments.reduce(
+      (result, item) => {
+        result[item.stage] += item.duration;
+        return result;
+      },
+      { 0: 0, 1: 0, 2: 0, 3: 0 },
+    );
+
+    const summary = document.getElementById('stage-summary');
+    [3, 2, 1, 0].forEach((stage) => {
+      const minutes = totals[stage];
+      const percent = totalDuration ? ((minutes / totalDuration) * 100).toFixed(1) : '0.0';
+      const item = document.createElement('div');
+      item.className = 'stage-item';
+      item.innerHTML = `
+        <div class="stage-name">
+          <span class="stage-dot" style="background:${STAGES[stage].color}"></span>
+          ${STAGES[stage].name}
+        </div>
+        <div class="stage-value">
+          ${minutes ? formatDuration(minutes) : '--'}
+          <span class="stage-percent">${percent}%</span>
+        </div>
+      `;
+      summary.appendChild(item);
+    });
+
+    const chartElement = document.getElementById('sleep-chart');
+
+    if (typeof echarts === 'undefined') {
+      chartElement.textContent = 'ECharts 加载失败，请检查网络连接。';
+      throw new Error('ECharts failed to load');
+    }
+
+    const chart = echarts.init(chartElement);
+
+    const TRANSITION_RADIUS = 7;
+    const CONNECTOR_THICKNESS = 1.5;
+    const CIRCLE_CONTROL_RATIO = 0.55228475;
+
+    const pathNumber = (value) => Number(value.toFixed(2));
+
+    function getTransitionRadius(previous, next, bandHeight) {
+      return Math.min(
+        TRANSITION_RADIUS,
+        previous.width / 2,
+        next.width / 2,
+        Math.abs(next.top - previous.top) / 2,
+        bandHeight / 2,
+      );
+    }
+
+    // 绘制上边缘：水平色带 -> 圆角 -> 细竖线 -> 圆角 -> 下一色带。
+    function appendRightTransition(commands, boundaryX, fromY, toY, radius) {
+      const direction = Math.sign(toY - fromY);
+      const x = boundaryX + (direction * CONNECTOR_THICKNESS) / 2;
+      const control = radius * CIRCLE_CONTROL_RATIO;
+      const remainder = radius - control;
+
+      commands.push(`H ${pathNumber(x - radius)}`);
+      commands.push(
+        `C ${pathNumber(x - radius + control)} ${pathNumber(fromY)} ` +
+          `${pathNumber(x)} ${pathNumber(fromY + direction * remainder)} ` +
+          `${pathNumber(x)} ${pathNumber(fromY + direction * radius)}`,
+      );
+      commands.push(`V ${pathNumber(toY - direction * radius)}`);
+      commands.push(
+        `C ${pathNumber(x)} ${pathNumber(toY - direction * remainder)} ` +
+          `${pathNumber(x + radius - control)} ${pathNumber(toY)} ` +
+          `${pathNumber(x + radius)} ${pathNumber(toY)}`,
+      );
+    }
+
+    // 反向绘制下边缘，和上边缘一起形成一条连续的闭合色带。
+    function appendLeftTransition(commands, boundaryX, fromY, toY, radius) {
+      const direction = Math.sign(toY - fromY);
+      const x = boundaryX + (direction * CONNECTOR_THICKNESS) / 2;
+      const control = radius * CIRCLE_CONTROL_RATIO;
+      const remainder = radius - control;
+
+      commands.push(`H ${pathNumber(x + radius)}`);
+      commands.push(
+        `C ${pathNumber(x + radius - control)} ${pathNumber(fromY)} ` +
+          `${pathNumber(x)} ${pathNumber(fromY + direction * remainder)} ` +
+          `${pathNumber(x)} ${pathNumber(fromY + direction * radius)}`,
+      );
+      commands.push(`V ${pathNumber(toY - direction * radius)}`);
+      commands.push(
+        `C ${pathNumber(x)} ${pathNumber(toY - direction * remainder)} ` +
+          `${pathNumber(x - radius + control)} ${pathNumber(toY)} ` +
+          `${pathNumber(x - radius)} ${pathNumber(toY)}`,
+      );
+    }
+
+    // 主图只绘制一条 Path，使水平色带、细竖线和圆角成为同一个图形。
+    function renderSleepStagePath(params, api) {
+      if (!intervalData.length) return null;
+
+      const bandHeight = Math.min(34, Math.max(22, Math.abs(api.size([0, 1])[1]) * 0.48));
+      const geometries = intervalData.map((item) => {
+        const start = api.coord([item[0], item[3]]);
+        const end = api.coord([item[1], item[3]]);
+        return {
+          startX: start[0],
+          endX: end[0],
+          top: start[1] - bandHeight / 2,
+          bottom: start[1] + bandHeight / 2,
+          width: end[0] - start[0],
+        };
+      });
+
+      const first = geometries[0];
+      const last = geometries[geometries.length - 1];
+      const firstRadius = Math.min(TRANSITION_RADIUS, first.width / 2, bandHeight / 2);
+      const lastRadius = Math.min(TRANSITION_RADIUS, last.width / 2, bandHeight / 2);
+      const firstControl = firstRadius * CIRCLE_CONTROL_RATIO;
+      const lastControl = lastRadius * CIRCLE_CONTROL_RATIO;
+      const commands = [`M ${pathNumber(first.startX + firstRadius)} ${pathNumber(first.top)}`];
+
+      for (let index = 0; index < geometries.length - 1; index += 1) {
+        const current = geometries[index];
+        const next = geometries[index + 1];
+        appendRightTransition(
+          commands,
+          current.endX,
+          current.top,
+          next.top,
+          getTransitionRadius(current, next, bandHeight),
+        );
+      }
+
+      commands.push(`H ${pathNumber(last.endX - lastRadius)}`);
+      commands.push(
+        `C ${pathNumber(last.endX - lastRadius + lastControl)} ${pathNumber(last.top)} ` +
+          `${pathNumber(last.endX)} ${pathNumber(last.top + lastRadius - lastControl)} ` +
+          `${pathNumber(last.endX)} ${pathNumber(last.top + lastRadius)}`,
+      );
+      commands.push(`V ${pathNumber(last.bottom - lastRadius)}`);
+      commands.push(
+        `C ${pathNumber(last.endX)} ${pathNumber(last.bottom - lastRadius + lastControl)} ` +
+          `${pathNumber(last.endX - lastRadius + lastControl)} ${pathNumber(last.bottom)} ` +
+          `${pathNumber(last.endX - lastRadius)} ${pathNumber(last.bottom)}`,
+      );
+
+      for (let index = geometries.length - 1; index > 0; index -= 1) {
+        const current = geometries[index];
+        const previous = geometries[index - 1];
+        appendLeftTransition(
+          commands,
+          current.startX,
+          current.bottom,
+          previous.bottom,
+          getTransitionRadius(previous, current, bandHeight),
+        );
+      }
+
+      commands.push(`H ${pathNumber(first.startX + firstRadius)}`);
+      commands.push(
+        `C ${pathNumber(first.startX + firstRadius - firstControl)} ${pathNumber(first.bottom)} ` +
+          `${pathNumber(first.startX)} ${pathNumber(first.bottom - firstRadius + firstControl)} ` +
+          `${pathNumber(first.startX)} ${pathNumber(first.bottom - firstRadius)}`,
+      );
+      commands.push(`V ${pathNumber(first.top + firstRadius)}`);
+      commands.push(
+        `C ${pathNumber(first.startX)} ${pathNumber(first.top + firstRadius - firstControl)} ` +
+          `${pathNumber(first.startX + firstRadius - firstControl)} ${pathNumber(first.top)} ` +
+          `${pathNumber(first.startX + firstRadius)} ${pathNumber(first.top)} Z`,
+      );
+
+      const stageCenters = [0, 1, 2, 3].map((yIndex) => api.coord([0, yIndex])[1]);
+      const gradientTop = Math.min(...stageCenters) - bandHeight / 2;
+      const gradientBottom = Math.max(...stageCenters) + bandHeight / 2;
+
+      return {
+        type: 'path',
+        shape: { pathData: commands.join(' ') },
+        style: {
+          fill: new echarts.graphic.LinearGradient(
+            0,
+            gradientTop,
+            0,
+            gradientBottom,
+            [
+              { offset: 0, color: STAGES[0].color },
+              { offset: 0.333, color: STAGES[1].color },
+              { offset: 0.667, color: STAGES[2].color },
+              { offset: 1, color: STAGES[3].color },
+            ],
+            true,
+          ),
+        },
+      };
+    }
+
+    // 透明命中区域保留每个阶段的 tooltip，不参与可见图形绘制。
+    function renderStageHitArea(params, api) {
+      const start = api.coord([api.value(0), api.value(3)]);
+      const end = api.coord([api.value(1), api.value(3)]);
+      const bandHeight = Math.min(38, Math.max(26, Math.abs(api.size([0, 1])[1]) * 0.54));
+
+      return {
+        type: 'rect',
+        shape: {
+          x: start[0],
+          y: start[1] - bandHeight / 2,
+          width: Math.max(2, end[0] - start[0]),
+          height: bandHeight,
+        },
+        style: { fill: 'rgba(0, 0, 0, 0.001)' },
+      };
+    }
+
+    // 绘制下方按时间连续排列的睡眠阶段色带。
+    function renderTimeline(params, api) {
+      const start = api.coord([api.value(0), 0]);
+      const end = api.coord([api.value(1), 0]);
+      const stage = api.value(2);
+      const isFirst = params.dataIndex === 0;
+      const isLast = params.dataIndex === intervalData.length - 1;
+
+      return {
+        type: 'rect',
+        shape: {
+          x: start[0],
+          y: start[1] - 10,
+          width: Math.max(1, end[0] - start[0] + 0.5),
+          height: 20,
+          r: isFirst ? [6, 0, 0, 6] : isLast ? [0, 6, 6, 0] : 0,
+        },
+        style: { fill: STAGES[stage].color },
+      };
+    }
+
+    const option = {
+      animation: false,
+      textStyle: {
+        fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", sans-serif',
+      },
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: '#fff',
+        borderColor: '#e2e6ec',
+        borderWidth: 1,
+        textStyle: { color: '#24262c' },
+        formatter(params) {
+          const [start, end, stage] = params.value;
+          return [
+            `<strong>${STAGES[stage].name}</strong>`,
+            `${formatClock(start)} - ${formatClock(end)}`,
+            `持续 ${formatDuration(end - start)}`,
+          ].join('<br>');
+        },
+      },
+      grid: [
+        { left: 82, right: 24, top: 24, height: 250 },
+        { left: 82, right: 24, top: 330, height: 32 },
+      ],
+      xAxis: [
+        {
+          type: 'value',
+          gridIndex: 0,
+          min: 0,
+          max: totalDuration || 1,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { show: false },
+          splitLine: { show: false },
+        },
+        {
+          type: 'value',
+          gridIndex: 1,
+          min: 0,
+          max: totalDuration || 1,
+          interval: totalDuration || 1,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: {
+            margin: 18,
+            color: '#68707d',
+            formatter(value) {
+              return value === 0 || value === totalDuration ? formatClock(value) : '';
+            },
+          },
+          splitLine: { show: false },
+        },
+      ],
+      yAxis: [
+        {
+          type: 'category',
+          gridIndex: 0,
+          data: ['深睡', '浅睡', '快速眼动', '清醒'],
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { color: '#68707d', margin: 14 },
+          splitLine: {
+            show: true,
+            lineStyle: { color: '#e8ebf0', width: 1 },
+          },
+        },
+        {
+          type: 'value',
+          gridIndex: 1,
+          min: -1,
+          max: 1,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { show: false },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: '睡眠阶段路径',
+          type: 'custom',
+          renderItem: renderSleepStagePath,
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          encode: { x: [0, 1] },
+          data: [[0, totalDuration || 1]],
+          silent: true,
+          z: 2,
+        },
+        {
+          name: '睡眠阶段',
+          type: 'custom',
+          renderItem: renderStageHitArea,
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          encode: { x: [0, 1], y: 3 },
+          data: intervalData,
+          z: 3,
+        },
+        {
+          name: '睡眠阶段时间色带',
+          type: 'custom',
+          renderItem: renderTimeline,
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          encode: { x: [0, 1] },
+          data: intervalData,
+          silent: true,
+        },
+      ],
+    };
+
+    chart.setOption(option);
+
+    const resizeChart = () => chart.resize();
+    window.addEventListener('resize', resizeChart);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(resizeChart).observe(chartElement);
+    }
+  </script>
+</body>
+</html>

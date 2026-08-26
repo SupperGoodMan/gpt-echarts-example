@@ -3,3 +3,8 @@
 
 # gpt-echarts-example
 通过gpt 5.6 sol ai模型生成的 睡眠图，模仿ios睡眠图
+
+![image](img/ScreenShot_2026-08-26_133535_489.png)
+
+
+![image](img/ScreenShot_2026-08-26_133503_116.png)
